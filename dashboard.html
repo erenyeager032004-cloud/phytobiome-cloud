@@ -1,0 +1,227 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Phytobiome Dashboard (Cloud/Local)</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+
+  <style>
+    body{font-family:Arial;margin:18px}
+    .row{display:flex;gap:12px;flex-wrap:wrap}
+    .tile{padding:12px;border-radius:8px;box-shadow:0 1px 6px rgba(0,0,0,0.08);min-width:160px}
+    .controls{margin-top:10px}
+    .green{background:#e6ffed}
+    .yellow{background:#fff9e6}
+    .red{background:#ffe6e6}
+  </style>
+</head>
+<body>
+  <h2>Phytobiome Dashboard — Live Monitoring</h2>
+
+  <!-- Sensor Tiles -->
+  <div class="row" id="tiles">
+    <div class="tile" id="moistTile">Soil Moisture: <b id="moistVal">--</b>%</div>
+    <div class="tile" id="phTile">pH: <b id="phVal">--</b></div>
+    <div class="tile" id="airTile">Air: <b id="airVal">--</b>°C / <b id="humVal">--</b>%</div>
+    <div class="tile" id="soilTempTile">Soil Temp: <b id="soilTempVal">--</b>°C</div>
+    <div class="tile" id="npkTile">NPK(sim): <b id="npkVal">--</b>%</div>
+    <div class="tile" id="healthTile">Health Score: <b id="healthVal">--</b></div>
+  </div>
+
+  <!-- Charts -->
+  <h3>Live Charts</h3>
+  <canvas id="moistChart" width="800" height="200"></canvas>
+  <canvas id="phChart" width="800" height="200"></canvas>
+
+  <!-- Manual Simulation Controls -->
+  <h3>Simulator Controls (simulate sensor node)</h3>
+  <div class="controls">
+    <label>Soil Moisture:
+      <input id="s_moist" type="range" min="0" max="100" value="45">
+      <span id="s_moist_val">45</span>%</label><br>
+
+    <label>pH:
+      <input id="s_ph" type="range" min="3.5" max="9" step="0.1" value="6.5">
+      <span id="s_ph_val">6.5</span></label><br>
+
+    <label>Air Temp:
+      <input id="s_airtemp" type="range" min="5" max="45" value="28">
+      <span id="s_airtemp_val">28</span>°C</label><br>
+
+    <label>Air Humidity:
+      <input id="s_airhum" type="range" min="0" max="100" value="65">
+      <span id="s_airhum_val">65</span>%</label><br>
+
+    <label>Soil Temp:
+      <input id="s_soiltemp" type="range" min="5" max="45" value="22">
+      <span id="s_soiltemp_val">22</span>°C</label><br>
+
+    <label>NPK (sim):
+      <input id="s_npk" type="range" min="0" max="100" value="35">
+      <span id="s_npk_val">35</span>%</label><br>
+
+    <button id="sendBtn">Send Single Update</button>
+    <button id="autoBtn">Start Auto (1s interval)</button>
+    <button id="stopBtn" disabled>Stop Auto</button>
+  </div>
+
+  <!-- Disease Upload -->
+  <h3>Image Upload → Disease Detection</h3>
+  <form id="imgForm" enctype="multipart/form-data">
+    <input type="file" id="imgFile" accept="image/*" />
+    <button type="submit">Upload & Detect</button>
+  </form>
+  <div id="detectResult"></div>
+
+<script>
+  const socket = io();  
+  const MAX = 40;
+  const labels = [], moistData = [], phData = [];
+
+  const moistCtx = document.getElementById('moistChart').getContext('2d');
+  const phCtx = document.getElementById('phChart').getContext('2d');
+
+  const moistChart = new Chart(moistCtx, {
+    type:'line',
+    data:{labels, datasets:[{label:'Soil Moisture %', data:moistData, fill:false}]},
+    options:{animation:false, scales:{y:{min:0,max:100}}}
+  });
+
+  const phChart = new Chart(phCtx, {
+    type:'line',
+    data:{labels, datasets:[{label:'Soil pH', data:phData, fill:false}]},
+    options:{animation:false, scales:{y:{min:3.5,max:9}}}
+  });
+
+  function pushSample(obj) {
+    const t = new Date();
+    labels.push(t.toLocaleTimeString());
+    if(labels.length>MAX) labels.shift();
+
+    moistData.push(obj.soil_moisture);
+    if(moistData.length>MAX) moistData.shift();
+
+    phData.push(obj.pH);
+    if(phData.length>MAX) phData.shift();
+
+    moistChart.update();
+    phChart.update();
+
+    document.getElementById('moistVal').innerText = obj.soil_moisture.toFixed(1);
+    document.getElementById('phVal').innerText = obj.pH.toFixed(2);
+    document.getElementById('airVal').innerText = obj.air_temp.toFixed(1);
+    document.getElementById('humVal').innerText = obj.air_humidity.toFixed(0);
+    document.getElementById('soilTempVal').innerText = obj.soil_temp.toFixed(1);
+    document.getElementById('npkVal').innerText = obj.npk.toFixed(1);
+
+    let score = 100;
+    if (obj.soil_moisture < 35) score -= 25;
+    if (obj.soil_moisture > 85) score -= 10;
+    if (obj.pH < 5.5 || obj.pH > 7.5) score -= 20;
+    if (obj.air_humidity > 85) score -= 10;
+    if (obj.soil_temp < 15 || obj.soil_temp > 35) score -= 10;
+    if (score < 0) score = 0;
+
+    document.getElementById('healthVal').innerText = score + '/100';
+
+    const ht = document.getElementById('healthTile');
+    ht.classList.remove('green','yellow','red');
+    if (score >= 80) ht.classList.add('green');
+    else if (score >= 50) ht.classList.add('yellow');
+    else ht.classList.add('red');
+  }
+
+  socket.on('sensor_update', (data) => {
+    data.soil_moisture = Number(data.soil_moisture || 0);
+    data.pH = Number(data.pH || 7);
+    data.air_temp = Number(data.air_temp || 0);
+    data.air_humidity = Number(data.air_humidity || 0);
+    data.soil_temp = Number(data.soil_temp || 0);
+    data.npk = Number(data.npk || 0);
+    pushSample(data);
+  });
+
+  function readControls() {
+    return {
+      node_id: 'node_01',
+      soil_moisture: Number(document.getElementById('s_moist').value),
+      pH: Number(document.getElementById('s_ph').value),
+      air_temp: Number(document.getElementById('s_airtemp').value),
+      air_humidity: Number(document.getElementById('s_airhum').value),
+      soil_temp: Number(document.getElementById('s_soiltemp').value),
+      npk: Number(document.getElementById('s_npk').value)
+    };
+  }
+
+  ['s_moist','s_ph','s_airtemp','s_airhum','s_soiltemp','s_npk'].forEach(id=>{
+    const el = document.getElementById(id);
+    const disp = document.getElementById(id+'_val');
+    el.addEventListener('input', ()=> disp.innerText = el.value);
+  });
+
+  document.getElementById('sendBtn').addEventListener('click', ()=>{
+    const payload = readControls();
+    fetch('/api/sensor-data',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload)
+    });
+    pushSample(payload);
+  });
+
+  let autoInterval=null;
+
+  document.getElementById('autoBtn').addEventListener('click', ()=>{
+    autoInterval=setInterval(()=>{
+      const payload=readControls();
+      fetch('/api/sensor-data',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(payload)
+      });
+      pushSample(payload);
+    },1000);
+    document.getElementById('autoBtn').disabled=true;
+    document.getElementById('stopBtn').disabled=false;
+  });
+
+  document.getElementById('stopBtn').addEventListener('click', ()=>{
+    clearInterval(autoInterval);
+    document.getElementById('autoBtn').disabled=false;
+    document.getElementById('stopBtn').disabled=true;
+  });
+
+  document.getElementById('imgForm').addEventListener('submit', async(ev)=>{
+    ev.preventDefault();
+    const f=document.getElementById('imgFile').files[0];
+    if(!f){alert('Select an image'); return;}
+
+    const fd=new FormData();
+    fd.append('image',f);
+
+    const resp=await fetch('/api/detect',{method:'POST',body:fd});
+    const j=await resp.json();
+
+    if(j.status==='ok'){
+      document.getElementById('detectResult').innerHTML =
+        `<b>Disease:</b> ${j.disease} (confidence ${j.confidence})<br>
+         <b>Recommendation:</b> ${j.treatment.pesticide||'—'} ${j.treatment.dosage||''}<br>
+         <i>${j.treatment.notes||''}</i><br>
+         <img src="${j.image_url}" width="240">
+        `;
+    } else {
+      alert('Detection error: '+j.error);
+    }
+  });
+
+  fetch('/api/readings/node_01?limit=20')
+    .then(r=>r.json())
+    .then(arr=>{
+      if(arr && arr.length) arr.forEach(pushSample);
+    })
+    .catch(()=>{});
+</script>
+
+</body>
+</html>
